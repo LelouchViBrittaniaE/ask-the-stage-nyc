@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ask the Stage</title>
+  <script src="./config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #07080a;
+      --card: #14181f;
+      --line: #2a3340;
+      --text: #f4f7fb;
+      --muted: #9aa6b5;
+      --accent: #3ecf8e;
+      --accent-ink: #042216;
+      --danger: #ff8b7b;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Avenir Next", "Segoe UI", Helvetica, Arial, sans-serif;
+      font-size: 22px;
+      line-height: 1.3;
+    }
+    main {
+      width: min(920px, 100%);
+      margin: 0 auto;
+      padding: 28px 20px 48px;
+    }
+    h1 {
+      margin: 0;
+      font-size: clamp(40px, 8vw, 72px);
+      letter-spacing: -0.04em;
+      line-height: 0.95;
+    }
+    .lede {
+      margin: 10px 0 0;
+      color: var(--muted);
+      font-size: 20px;
+    }
+    form {
+      margin-top: 28px;
+      display: grid;
+      gap: 12px;
+    }
+    label { font-size: 16px; color: var(--muted); }
+    textarea {
+      width: 100%;
+      min-height: 120px;
+      resize: vertical;
+      border: 2px solid var(--line);
+      border-radius: 16px;
+      background: var(--card);
+      color: var(--text);
+      font: inherit;
+      font-size: 28px;
+      padding: 16px 18px;
+    }
+    textarea:focus { outline: 3px solid var(--accent); border-color: transparent; }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    button {
+      appearance: none;
+      border: 0;
+      border-radius: 999px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      font: inherit;
+      font-weight: 700;
+      font-size: 22px;
+      min-height: 64px;
+      padding: 0 28px;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .count { color: var(--muted); font-variant-numeric: tabular-nums; }
+    #status {
+      min-height: 1.3em;
+      margin: 8px 0 0;
+      color: var(--danger);
+      font-size: 18px;
+    }
+    #status.ok { color: var(--accent); }
+    ol {
+      list-style: none;
+      margin: 28px 0 0;
+      padding: 0;
+      display: grid;
+      gap: 14px;
+    }
+    li {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 16px;
+      align-items: center;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      padding: 16px;
+    }
+    .vote {
+      display: grid;
+      justify-items: center;
+      gap: 4px;
+      min-width: 92px;
+    }
+    .vote button {
+      min-width: 92px;
+      min-height: 72px;
+      font-size: 28px;
+      padding: 0 12px;
+    }
+    .votes {
+      font-size: 18px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .body {
+      margin: 0;
+      font-size: clamp(26px, 4vw, 40px);
+      letter-spacing: -0.03em;
+      overflow-wrap: anywhere;
+    }
+    .empty {
+      margin: 36px 0 0;
+      color: var(--muted);
+      font-size: 28px;
+    }
+    @media (max-width: 640px) {
+      body { font-size: 18px; }
+      li { grid-template-columns: 1fr; }
+      .vote { grid-auto-flow: column; justify-content: start; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Ask the Stage</h1>
+    <p class="lede">Post a question. Vote the ones you want answered.</p>
+    <form id="ask">
+      <label for="body">Your question</label>
+      <textarea id="body" name="body" maxlength="280" required placeholder="What should we build next?"></textarea>
+      <div class="row">
+        <span class="count" id="count">0/280</span>
+        <button type="submit" id="send">Ask</button>
+      </div>
+    </form>
+    <p id="status" role="status"></p>
+    <ol id="list"></ol>
+  </main>
+  <script>
+    (function () {
+      var listEl = document.getElementById("list");
+      var form = document.getElementById("ask");
+      var bodyEl = document.getElementById("body");
+      var countEl = document.getElementById("count");
+      var statusEl = document.getElementById("status");
+      var sendBtn = document.getElementById("send");
+      var client = null;
+      var inflight = false;
+      var queued = false;
+
+      function setStatus(text, ok) {
+        statusEl.textContent = text || "";
+        statusEl.className = ok ? "ok" : "";
+      }
+
+      function sorted(rows) {
+        return rows.slice().sort(function (a, b) {
+          if (b.votes !== a.votes) return b.votes - a.votes;
+          return new Date(b.created_at) - new Date(a.created_at);
+        });
+      }
+
+      function render(rows) {
+        listEl.replaceChildren();
+        if (!rows.length) {
+          var empty = document.createElement("li");
+          var note = document.createElement("p");
+          note.className = "empty";
+          note.textContent = "No questions yet. Ask the stage.";
+          empty.append(note);
+          listEl.append(empty);
+          return;
+        }
+        sorted(rows).forEach(function (row) {
+          var li = document.createElement("li");
+          var vote = document.createElement("div");
+          vote.className = "vote";
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = "▲";
+          btn.setAttribute("aria-label", "Upvote");
+          btn.addEventListener("click", function () { upvote(row.id, btn); });
+          var count = document.createElement("span");
+          count.className = "votes";
+          count.textContent = String(row.votes) + (row.votes === 1 ? " vote" : " votes");
+          var text = document.createElement("p");
+          text.className = "body";
+          text.textContent = row.body;
+          vote.append(btn, count);
+          li.append(vote, text);
+          listEl.append(li);
+        });
+      }
+
+      function load() {
+        if (!client) return Promise.resolve();
+        if (inflight) {
+          queued = true;
+          return Promise.resolve();
+        }
+        inflight = true;
+        return client
+          .from("questions")
+          .select("id, body, votes, created_at")
+          .order("votes", { ascending: false })
+          .order("created_at", { ascending: false })
+          .then(function (result) {
+            inflight = false;
+            if (result.error) {
+              setStatus(result.error.message);
+            } else {
+              render(result.data || []);
+            }
+            if (queued) {
+              queued = false;
+              return load();
+            }
+          })
+          .catch(function (err) {
+            inflight = false;
+            queued = false;
+            setStatus(err && err.message ? err.message : "Could not load questions.");
+          });
+      }
+
+      function upvote(id, btn) {
+        btn.disabled = true;
+        client.rpc("upvote", { qid: id }).then(function (result) {
+          btn.disabled = false;
+          if (result.error) {
+            setStatus(result.error.message);
+            return;
+          }
+          setStatus("");
+          load();
+        });
+      }
+
+      bodyEl.addEventListener("input", function () {
+        countEl.textContent = bodyEl.value.length + "/280";
+      });
+
+      form.addEventListener("submit", function (event) {
+        event.preventDefault();
+        var body = bodyEl.value.trim();
+        if (!body || body.length > 280) return;
+        sendBtn.disabled = true;
+        client
+          .from("questions")
+          .insert({ body: body })
+          .then(function (result) {
+            sendBtn.disabled = false;
+            if (result.error) {
+              setStatus(result.error.message);
+              return;
+            }
+            bodyEl.value = "";
+            countEl.textContent = "0/280";
+            setStatus("Asked.", true);
+            load();
+          })
+          .catch(function (err) {
+            sendBtn.disabled = false;
+            setStatus(err && err.message ? err.message : "Could not post.");
+          });
+      });
+
+      var url = window.SUPABASE_URL;
+      var key = window.SUPABASE_ANON_KEY;
+      if (!url || !key || typeof supabase === "undefined" || !supabase.createClient) {
+        sendBtn.disabled = true;
+        bodyEl.disabled = true;
+        setStatus("Waiting for config.js (SUPABASE_URL and SUPABASE_ANON_KEY).");
+        return;
+      }
+
+      client = supabase.createClient(url, key);
+      load();
+      client
+        .channel("questions-wall")
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "questions" },
+          function () { load(); }
+        )
+        .subscribe();
+    })();
+  </script>
+</body>
+</html>
